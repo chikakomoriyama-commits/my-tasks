@@ -1207,6 +1207,7 @@
     border-color: var(--accent);
   }
 </style>
+<link rel="stylesheet" href="projects.css">
 </head>
 <body>
   <!-- ログイン画面（未ログイン時に表示） -->
@@ -1240,6 +1241,20 @@
       </div>
     </div>
 
+    <nav class="task-view-nav" role="tablist" aria-label="タスク表示">
+      <button id="today-tab" role="tab" data-task-view="today" aria-controls="today-panel" aria-selected="true">Today</button>
+      <button id="projects-tab" role="tab" data-task-view="projects" aria-controls="projects-panel" aria-selected="false">Projects</button>
+    </nav>
+    <section id="projects-panel" role="tabpanel" aria-labelledby="projects-tab" hidden>
+      <div class="project-toolbar">
+        <button id="create-project-btn" class="project-button">プロジェクトを作成</button>
+        <button id="holiday-project-btn" class="project-button">年末年始の整備を開く</button>
+      </div>
+      <p class="project-hint">日付を決めると、その日のTodayにも表示されます。完了と変更は両方に反映されます。</p>
+      <div id="project-content"></div>
+      <p id="project-status" role="status" aria-live="polite"></p>
+    </section>
+    <section id="today-panel" role="tabpanel" aria-labelledby="today-tab">
     <form class="input-row" id="inputForm" autocomplete="off">
       <span class="plus" aria-hidden="true">+</span>
       <input type="text" id="taskInput" class="text-input" placeholder="思いついたことを書く" maxlength="120" autofocus />
@@ -1294,6 +1309,7 @@
     <div class="footer">
       <div class="footer-label">DAILY LIST</div>
     </div>
+    </section>
   </div>
 
   <!-- 履歴画面 -->
@@ -1324,6 +1340,8 @@
     </div>
   </div>
 
+<dialog id="project-dialog" aria-labelledby="project-dialog-title"></dialog>
+<script src="projects.js"></script>
 <script>
   // ===== Supabase クライアント初期化（v2準備） =====
   const SUPABASE_URL = 'https://kzzdsibwjvocbihfqtlv.supabase.co';
@@ -1513,7 +1531,7 @@
   const dateInput = document.getElementById('dateInput');
   dateInput.value = todayStr();
   dateInput.min = todayStr();
-  dateInput.max = maxDateStr();
+  // No artificial two-month limit: projects can be planned further ahead.
 
   async function loadTasks() {
     if (!supabaseClient || !currentUser) {
@@ -1527,13 +1545,19 @@
       // 画面に必要なのは「未完了」と「今日完了したもの」だけ。
       // 過去の完了タスクまで全部読むと Supabase の既定上限（1000行）に当たり、
       // order が大きい＝新しいタスクが読み込まれずに「消えた」ように見える。
-      const { data, error } = await supabaseClient
-        .from('tasks')
-        .select('*')
-        .eq('user_id', currentUser.id)
-        .or(`done.eq.false,date.eq.${todayStr()}`)
-        .order('order', { ascending: true })
-        .limit(5000);
+      // Read in pages, including completed project tasks so project progress survives reloads.
+      const data = [];
+      let error = null;
+      for (let offset = 0; ; offset += 500) {
+        const result = await supabaseClient.from('tasks').select('*')
+          .eq('user_id', currentUser.id)
+          .or(`done.eq.false,date.eq.${todayStr()}${projectsReady ? ',project_id.not.is.null' : ''}`)
+          .order('order', {ascending:true}).order('id', {ascending:true})
+          .range(offset, offset + 499);
+        if (result.error) {error = result.error; break;}
+        data.push(...(result.data || []));
+        if (!result.data || result.data.length < 500) break;
+      }
 
       if (error) {
         console.error('タスク読み込みエラー:', error);
@@ -2351,6 +2375,23 @@
       popup.appendChild(btn);
     });
 
+    const dateLabel = document.createElement('label');
+    dateLabel.textContent = '日付を指定';
+    const datePicker = document.createElement('input');
+    datePicker.type = 'date';
+    datePicker.value = t.date || '';
+    datePicker.setAttribute('aria-label', '予定日を指定');
+    datePicker.addEventListener('change', () => {
+      if (datePicker.value) {rescheduleTask(id, datePicker.value); popup.remove();}
+    });
+    dateLabel.appendChild(datePicker);
+    popup.appendChild(dateLabel);
+    if (t.project_id) {
+      const unset = document.createElement('button');
+      unset.textContent = '日付未定にする';
+      unset.addEventListener('click', () => {rescheduleTask(id, null); popup.remove();});
+      popup.appendChild(unset);
+    }
     document.body.appendChild(popup);
 
     // 位置を計算
@@ -2417,6 +2458,7 @@
 
     // Today's view: undone tasks with date <= today, and done tasks with date === today
     const todayTasks = tasks.filter(t => {
+      if (!t.date) return false;
       if (!t.done) return t.date <= today;
       return t.date === today;
     }).sort((a, b) => {
@@ -2453,6 +2495,15 @@
         tag.className = 'overdue-tag';
         tag.textContent = formatOverdueTag(task.date);
         textEl.appendChild(tag);
+      }
+      if (task.project_id) {
+        const project = taskProjects.find(p => p.id === task.project_id);
+        if (project) {
+          const tag = document.createElement('span');
+          tag.className = 'task-project-tag';
+          tag.textContent = project.name + (task.category ? ' / ' + task.category : '');
+          textEl.appendChild(tag);
+        }
       }
       li.appendChild(textEl);
 
@@ -2621,6 +2672,7 @@
     }
 
     initSortable();
+    renderProjects();
   }
 
   let selectedDuration = 0;
@@ -2762,6 +2814,7 @@
       // 同じユーザーで重複ロードしない
       if (tasksLoadedForUser !== userId) {
         tasksLoadedForUser = userId;
+        await loadProjects();
         await loadTasks();
         await loadNoteUrl();
         await loadReminders();
@@ -2773,6 +2826,12 @@
       tasksLoadedForUser = null;
       tasks = [];
       dividers = [];
+      taskProjects = [];
+      projectsReady = false;
+      selectedProjectId = '';
+      document.getElementById('project-dialog').close();
+      document.getElementById('history-screen').style.display = 'none';
+      setTaskView('today');
       noteUrl = null;
       renderNoteLink();
       showLoginScreen();
@@ -2785,7 +2844,7 @@
       console.log('認証イベント:', event, session ? '(セッション有)' : '(セッション無)');
       if (event === 'SIGNED_OUT') {
         handleSession(null);
-      } else if (event === 'INITIAL_SESSION' || event === 'TOKEN_REFRESHED') {
+      } else if (event === 'INITIAL_SESSION' || event === 'SIGNED_IN' || event === 'TOKEN_REFRESHED') {
         handleSession(session);
       }
     });
@@ -2938,6 +2997,27 @@
 
   historyBtn.addEventListener('click', showHistoryScreen);
   backFromHistory.addEventListener('click', hideHistoryScreen);
+
+  document.querySelectorAll('[data-task-view]').forEach(button => {
+    button.addEventListener('click', () => setTaskView(button.dataset.taskView));
+  });
+  document.getElementById('create-project-btn').addEventListener('click', () => openProjectNameEditor());
+  document.getElementById('holiday-project-btn').addEventListener('click', createHolidayProject);
+  // Refresh on return from another device or tab, and across midnight.
+  let refreshInFlight = false;
+  let lastTaskDay = todayStr();
+  async function refreshVisibleTasks() {
+    if (!currentUser || document.hidden || refreshInFlight) return;
+    refreshInFlight = true;
+    try {
+      document.getElementById('dateDisplay').textContent = formatHeaderDate(new Date());
+      await loadProjects(); await loadTasks();
+      lastTaskDay = todayStr();
+    } finally {refreshInFlight = false;}
+  }
+  document.addEventListener('visibilitychange', () => {if (!document.hidden) refreshVisibleTasks();});
+  window.addEventListener('focus', refreshVisibleTasks);
+  setInterval(() => {if (todayStr() !== lastTaskDay) refreshVisibleTasks();}, 60000);
 
   // ===== Service Worker 登録（PWA化） =====
   if ('serviceWorker' in navigator) {
