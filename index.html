@@ -1207,7 +1207,7 @@
     border-color: var(--accent);
   }
 </style>
-<link rel="stylesheet" href="projects.css?v=20261202-style">
+<link rel="stylesheet" href="projects.css?v=20261202-gantt">
 </head>
 <body>
   <!-- ログイン画面（未ログイン時に表示） -->
@@ -1341,7 +1341,8 @@
   </div>
 
 <dialog id="project-dialog" aria-labelledby="project-dialog-title"></dialog>
-<script src="projects.js"></script>
+<script src="gantt.js?v=20261202"></script>
+<script src="projects.js?v=20261202-gantt"></script>
 <script>
   // ===== Supabase クライアント初期化（v2準備） =====
   const SUPABASE_URL = 'https://kzzdsibwjvocbihfqtlv.supabase.co';
@@ -2106,6 +2107,7 @@
     if (!t) return;
     if (!supabaseClient || !currentUser) return;
 
+    if (t.project_id) return saveProjectTask(id, planShift(t,todayStr()));
     const oldDate = t.date;
     const newDate = todayStr();
 
@@ -2460,7 +2462,7 @@
     const todayTasks = tasks.filter(t => {
       if (!t.date) return false;
       if (!t.done) return t.date <= today;
-      return t.date === today;
+      return t.date === today || (t.project_id && t.completed_at && new Date(t.completed_at).toLocaleDateString('sv-SE') === today);
     }).sort((a, b) => {
       if (a.done !== b.done) return a.done ? 1 : -1;
       return (a.order || 0) - (b.order || 0);
@@ -2490,7 +2492,7 @@
       textEl.className = 'task-text';
       textEl.textContent = task.text;
       textEl.addEventListener('click', () => startEdit(task.id, textEl));
-      if (!task.done && task.date < today) {
+      if (!task.done && (task.end_date || task.date) < today) {
         const tag = document.createElement('span');
         tag.className = 'overdue-tag';
         tag.textContent = formatOverdueTag(task.date);
@@ -2507,6 +2509,10 @@
       }
       li.appendChild(textEl);
 
+      if(task.end_date) {
+        const span=document.createElement('span');span.className='task-project-tag';
+        span.textContent='期間：'+task.date+' 〜 '+task.end_date+'（時間は作業全体）';textEl.appendChild(span);
+      }
       // task-actionsに時間表示・予定・×をまとめる
       const actions = document.createElement('div');
       actions.className = 'task-actions';
@@ -2648,7 +2654,7 @@
     );
 
     // Counter: done tasks with date === today
-    const doneToday = tasks.filter(t => t.done && t.date === today).length;
+    const doneToday = todayTasks.filter(t => t.done).length;
     document.getElementById('counter').textContent = doneToday;
     const summaryEl = document.querySelector('.today-summary');
     if (summaryEl) {
@@ -2661,11 +2667,10 @@
 
     // Duration sum: 今日の未完了タスクの残り時間合計
     const remainingMinutes = tasks
-      .filter(t => t.date === today && !t.done)
-      .reduce((sum, t) => sum + (t.duration_minutes || 0), 0);
+      .reduce((sum, t) => sum + planDailyMinutes(t,today), 0);
     const durationSummaryEl = document.getElementById('durationSummary');
     if (remainingMinutes > 0) {
-      durationSummaryEl.innerHTML = `残り<span class="duration-num">${formatDuration(remainingMinutes)}</span>`;
+      durationSummaryEl.innerHTML = `残り<span class="duration-num">${formatDuration(Math.round(remainingMinutes))}</span>`;
       durationSummaryEl.style.display = 'block';
     } else {
       durationSummaryEl.style.display = 'none';
@@ -2733,6 +2738,7 @@
     const t = tasks.find(x => x.id === id);
     if (!t || !supabaseClient || !currentUser) return;
 
+    if(t.project_id) return saveProjectTask(id,planShift(t,newDate));
     const oldDate = t.date;
     t.date = newDate;
     render();

@@ -19,6 +19,7 @@ function projectButton(text, action) {
 }
 function setTaskView(view) {
   activeTaskView = view;
+  syncProjectWidth();
   document.getElementById('today-panel').hidden = view !== 'today';
   document.getElementById('projects-panel').hidden = view !== 'projects';
   document.querySelector('#main-app .title').textContent = view === 'today' ? 'Today' : 'Projects';
@@ -50,6 +51,8 @@ function projectStatus(message) {
 }
 async function saveProjectTask(id, changes) {
   if (!currentUser || !projectsReady) return false;
+  const task = tasks.find(t => t.id === id);
+  if ('date' in changes && !('end_date' in changes) && task?.end_date) changes = {...changes, ...planShift(task, changes.date)};
   try {
     const {data, error} = await supabaseClient.from('tasks').update(changes)
       .eq('id', id).eq('user_id', currentUser.id).select().single();
@@ -83,6 +86,7 @@ function projectTaskRow(task) {
   const meta = projectElement('div', 'project-task-meta', task.duration_minutes ? formatDuration(task.duration_minutes) : '時間未設定');
   body.append(meta);
   const controls = projectElement('div', 'project-task-controls');
+  if(task.end_date)body.append(projectElement('div','project-task-meta','期間：'+task.date+' 〜 '+task.end_date));
   const dateLabel = projectElement('label', 'project-date-label', task.date ? '予定日' : '日付未定');
   const date = projectElement('input');
   date.type = 'date'; date.value = task.date || '';
@@ -101,6 +105,7 @@ function renderProjects() {
   const host = document.getElementById('project-content');
   if (!host) return;
   host.replaceChildren();
+  syncProjectWidth();
   document.getElementById('create-project-btn').disabled = !projectsReady;
   document.getElementById('holiday-project-btn').disabled = !projectsReady;
   if (!projectsReady) {
@@ -121,11 +126,19 @@ function renderProjects() {
   if (!project) return;
   const projectTasks = tasks.filter(t => t.project_id === project.id);
   const remaining = projectTasks.filter(t => !t.done);
-  const minutes = remaining.reduce((sum, t) => sum + (t.duration_minutes || 0), 0);
-  host.append(projectElement('p', 'project-summary', `${projectTasks.length - remaining.length} / ${projectTasks.length} 完了 · 残り ${formatDuration(minutes) || '0分'}${remaining.some(t => !t.duration_minutes) ? ' ＋ 時間未設定あり' : ''}`));
+  const effortTasks = remaining.filter(t => !t.is_background);
+  const minutes = effortTasks.reduce((sum, t) => sum + (t.duration_minutes || 0), 0);
+  host.append(projectElement('p', 'project-summary', `${projectTasks.length - remaining.length} / ${projectTasks.length} 完了 · 残り作業 ${formatDuration(minutes) || '0分'}${effortTasks.some(t => !t.duration_minutes) ? ' ＋ 時間未設定あり' : ''}`));
   const actions = projectElement('div', 'project-toolbar');
   actions.append(projectButton('タスクを追加', () => openProjectTaskEditor()), projectButton('既存タスクを紐づける', openAttachTask), projectButton('名前を変更', () => openProjectNameEditor(project)));
   host.append(actions);
+  const views = projectElement('div','project-toolbar project-view-picker');
+  [['timeline','全体計画'],['list','作業リスト']].forEach(([value,label])=>{
+    const button=projectButton(label,()=>{projectLayout=value;renderProjects();});
+    button.setAttribute('aria-pressed',String(projectLayout===value));views.append(button);
+  });
+  host.append(views);
+  if(projectLayout==='timeline'){renderGantt(host,project,projectTasks);return;}
   const categoryNames = [...new Set(projectTasks.map(t => t.category || '未分類'))];
   if (!categoryNames.length) host.append(projectElement('p', 'project-hint', 'タスクを追加するか、Todayの既存タスクを紐づけてください。'));
   categoryNames.forEach((category, index) => {
@@ -182,12 +195,15 @@ function openProjectTaskEditor(task) {
   projectDialog(task ? 'タスクを編集' : 'タスクを追加', form => {
     const text = projectField(form,'タスク','text', task?.text || ''); text.required = true; text.maxLength=120;
     const category = projectField(form,'カテゴリ','text',task?.category || ''); category.maxLength=80; category.placeholder='例：PC・AI環境';
-    const date = projectField(form,'予定日（空欄なら未定）','date',task?.date || '');
+    const date = projectField(form,'開始日（空欄なら未定）','date',task?.date || '');
+    const end = projectField(form,'終了日（1日なら空欄）','date',task?.end_date || '');
+    end.min=date.value;date.addEventListener('change',()=>{end.min=date.value;});
     const duration = projectField(form,'作業時間（分・空欄なら未設定）','number',task?.duration_minutes || ''); duration.min=1; duration.max=10080; duration.step=1;
-    return {text,category,date,duration};
+    return {text,category,date,end,duration};
   }, async fields => {
     const text=fields.text.value.trim(); if(!text || text.startsWith('::')) throw new Error('タスク名を確認してください');
-    const values={text,category:fields.category.value.trim() || null,date:fields.date.value || null,duration_minutes:fields.duration.value ? Number(fields.duration.value) : null};
+    if(fields.end.value&&(!fields.date.value||fields.end.value<fields.date.value))throw new Error('終了日は開始日以降にしてください。');
+    const values={end_date:fields.date.value?(fields.end.value||null):null,text,category:fields.category.value.trim() || null,date:fields.date.value || null,duration_minutes:fields.duration.value ? Number(fields.duration.value) : null};
     if(task) {if(!await saveProjectTask(task.id,values)) throw new Error('更新失敗');}
     else {
       const {data,error}=await supabaseClient.from('tasks').insert({...values,id:crypto.randomUUID(),user_id:currentUser.id,project_id:selectedProjectId,done:false,order:tasks.reduce((n,t)=>Math.max(n,t.order || 0),0)+1}).select().single();

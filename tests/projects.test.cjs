@@ -39,6 +39,8 @@ async function fixture() {
   dom.window.console={log(){},warn(){},error(){}};
   dom.window.HTMLDialogElement.prototype.showModal=function(){this.open=true;};
   dom.window.HTMLDialogElement.prototype.close=function(){this.open=false;};
+  vm.runInContext(fs.readFileSync(path.join(root,'gantt.js'),'utf8'),ctx);
+  vm.runInContext("projectLayout='list'",ctx);
   vm.runInContext(fs.readFileSync(path.join(root,'projects.js'),'utf8'),ctx);
   vm.runInContext([...html.matchAll(/<script>([\s\S]*?)<\/script>/g)].at(-1)[1],ctx);
   await new Promise(r=>setImmediate(r));
@@ -101,4 +103,42 @@ test('Task text and category are rendered as text, not markup',async()=>{
     assert.equal(f.dom.window.document.querySelector('#project-content img'),null);
     assert.equal(f.dom.window.document.querySelector('#project-content script'),null);
   } finally {f.cleanup();}
+});
+
+test('Timeline shows every day across the year boundary and keeps unscheduled tasks visible',async()=>{
+ const f=await fixture();try{
+  f.run("taskProjects[0].plan_start='2026-12-03';taskProjects[0].plan_end='2027-01-05';projectLayout='timeline';setTaskView('projects')");
+  const doc=f.dom.window.document;
+  assert.equal(doc.querySelectorAll('.gantt-day').length,34);
+  assert(doc.querySelector('.gantt-grid').textContent.includes('日付未定の作業'));
+  assert(doc.querySelector('.gantt-grid').textContent.includes('未配置'));
+  assert(doc.getElementById('main-app').classList.contains('planning-wide'));
+  f.run("setTaskView('today')");assert(!doc.getElementById('main-app').classList.contains('planning-wide'));
+ }finally{f.cleanup();}
+});
+
+test('Moving a multi-day task preserves its span and unscheduling clears both dates',async()=>{
+ const f=await fixture();try{
+  await f.run("saveProjectTask('future',{date:'2026-12-30',end_date:'2027-01-02',duration_minutes:240})");
+  await f.run("rescheduleTask('future','2027-01-03')");
+  assert.equal(f.db.tasks.find(t=>t.id==='future').end_date,'2027-01-06');
+  assert.equal(f.run("planDailyMinutes(tasks.find(t=>t.id==='future'),'2027-01-04')"),60);
+  await f.run("saveProjectTask('future',{date:null})");
+  assert.equal(f.db.tasks.find(t=>t.id==='future').end_date,null);
+ }finally{f.cleanup();}
+});
+
+test('Daily loads count other tasks and flag days above capacity',async()=>{
+ const f=await fixture();try{
+  f.run("taskProjects[0].plan_start=todayStr();taskProjects[0].plan_end=todayStr();taskProjects[0].daily_capacity_minutes=60;tasks.find(t=>t.id==='existing').duration_minutes=120;projectLayout='timeline';renderProjects()");
+  assert.equal(f.dom.window.document.querySelectorAll('.gantt-load.is-over').length,1);
+  assert(f.dom.window.document.querySelector('.gantt-load').textContent.includes('2h'));
+ }finally{f.cleanup();}
+});
+
+ test('Automatic transfers do not consume human daily capacity',async()=>{
+ const f=await fixture();try{
+  assert.equal(f.run("planDailyMinutes({date:'2026-12-03',end_date:'2026-12-05',duration_minutes:4320,is_background:true},'2026-12-04')"),0);
+  assert.equal(f.run("planDateValid('2027-02-30')"),false);
+ }finally{f.cleanup();}
 });
