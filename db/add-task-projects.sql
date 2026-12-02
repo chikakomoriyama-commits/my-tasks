@@ -1,5 +1,4 @@
--- Pending inspection of the My Tasks database (kzzdsibwjvocbihfqtlv).
--- Apply as a tracked Supabase migration only after verifying existing schema and RLS.
+-- Verified against My Tasks (kzzdsibwjvocbihfqtlv); applied through Supabase migration history.
 BEGIN;
 CREATE TABLE public.task_projects (
   id uuid PRIMARY KEY DEFAULT gen_random_uuid(),
@@ -23,7 +22,6 @@ CREATE POLICY task_projects_delete ON public.task_projects FOR DELETE TO authent
   USING ((SELECT auth.uid()) = user_id);
 ALTER TABLE public.tasks ADD COLUMN project_id uuid;
 ALTER TABLE public.tasks ADD COLUMN category text CHECK (length(category) <= 80);
-ALTER TABLE public.tasks ALTER COLUMN date DROP NOT NULL;
 ALTER TABLE public.tasks ADD CONSTRAINT tasks_project_owner_fk
   FOREIGN KEY (project_id, user_id) REFERENCES public.task_projects(id, user_id);
 CREATE INDEX tasks_project_id_idx ON public.tasks(project_id) WHERE project_id IS NOT NULL;
